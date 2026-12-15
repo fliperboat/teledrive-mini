@@ -30,6 +30,12 @@
     .actions { display: flex; gap: 6px; flex-shrink: 0; }
     .status { font-size: 13px; text-align: center; color: var(--primary); margin-top: 10px; line-height: 1.4; }
     .status.error { color: #d93025; font-weight: 600; }
+    .progress-wrap { margin-top: 12px; background: #f0f4f8; padding: 12px; border-radius: 10px; border: 1px solid #dce6f0; }
+    .progress-top { display: flex; justify-content: space-between; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--text); }
+    .progress-bar-bg { width: 100%; height: 8px; background: #dce3ec; border-radius: 99px; overflow: hidden; }
+    .progress-bar-fill { height: 100%; width: 0%; background: var(--primary); border-radius: 99px; transition: width 0.2s ease; }
+    .progress-sub { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .btn-cancel { background: none; border: none; color: #d93025; font-size: 12px; font-weight: 600; padding: 0; width: auto; cursor: pointer; }
     .hidden { display: none; }
   </style>
 </head>
@@ -62,6 +68,22 @@
       <label>Pilih File dari iPhone (Maks 50 MB via Web)</label>
       <input id="fileInput" type="file" />
       <button id="btnUpload" onclick="uploadFile()">Unggah ke Private Channel</button>
+
+      <!-- Kotak Progress Loading Upload -->
+      <div id="progressWrap" class="progress-wrap hidden">
+        <div class="progress-top">
+          <span id="progressLabel">Mengunggah...</span>
+          <span id="progressPercent">0%</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="progressFill" class="progress-bar-fill"></div>
+        </div>
+        <div class="progress-sub">
+          <span id="progressSize">0 B / 0 B</span>
+          <button type="button" class="btn-cancel" onclick="cancelUpload()">Batalkan</button>
+        </div>
+      </div>
+
       <div id="statusText" class="status"></div>
     </div>
 
@@ -81,6 +103,7 @@
   let files = [];
   let indexMsgId = null;
   let currentFolder = 'Semua';
+  let activeXhr = null;
 
   function init() {
     if (config && config.token && config.channelId && config.userId) {
@@ -109,10 +132,13 @@
     syncDrive();
   }
 
-  async function api(method, body = null, isForm = false) {
+  async function api(method, body = null) {
     const url = `https://api.telegram.org/bot${config.token}/${method}`;
-    const opts = body ? { method: 'POST', body: isForm ? body : JSON.stringify(body) } : {};
-    if (body && !isForm) opts.headers = { 'Content-Type': 'application/json' };
+    const opts = body ? {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    } : {};
     const res = await fetch(url, opts);
     return res.json();
   }
@@ -217,40 +243,89 @@
     return true;
   }
 
-  async function uploadFile() {
+  function updateProgressUI(loaded, total) {
+    const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+    document.getElementById('progressFill').style.width = percent + '%';
+    document.getElementById('progressPercent').textContent = percent + '%';
+    document.getElementById('progressSize').textContent = `${formatSize(loaded)} / ${formatSize(total)}`;
+    document.getElementById('progressLabel').textContent =
+      percent >= 100 ? 'Menyimpan ke channel Telegram...' : 'Mengunggah file...';
+  }
+
+  function resetUploadUI() {
+    document.getElementById('btnUpload').disabled = false;
+    document.getElementById('progressWrap').classList.add('hidden');
+    document.getElementById('progressFill').style.width = '0%';
+    activeXhr = null;
+  }
+
+  function cancelUpload() {
+    if (activeXhr) {
+      activeXhr.abort();
+      resetUploadUI();
+      setStatus('Unggahan dibatalkan.', true);
+    }
+  }
+
+  function uploadFile() {
     const input = document.getElementById('fileInput');
     const folder = document.getElementById('folderSelect').value;
     if (!input.files.length) return alert('Pilih file terlebih dahulu.');
     const file = input.files[0];
-    if (file.size > 50 * 1024 * 1024) return alert('Batas upload lewat web adalah 50 MB. Untuk file besar hingga 2 GB, kirim langsung ke Private Channel lalu tekan Sinkronkan.');
+    if (file.size > 50 * 1024 * 1024) {
+      return alert('Batas upload lewat web adalah 50 MB. Untuk file besar hingga 2 GB, kirim langsung ke Private Channel lalu tekan Sinkronkan.');
+    }
 
     const btn = document.getElementById('btnUpload');
     btn.disabled = true;
-    setStatus('Mengunggah ' + file.name + '...');
+    setStatus('');
+    document.getElementById('progressWrap').classList.remove('hidden');
+    updateProgressUI(0, file.size);
 
     const form = new FormData();
     form.append('chat_id', config.channelId);
     form.append('caption', `#${folder}`);
     form.append('document', file);
 
-    const res = await api('sendDocument', form, true);
-    btn.disabled = false;
+    const xhr = new XMLHttpRequest();
+    activeXhr = xhr;
+    xhr.open('POST', `https://api.telegram.org/bot${config.token}/sendDocument`, true);
 
-    if (!res.ok) return setStatus('Gagal unggah: ' + res.description, true);
+    xhr.upload.onprogress = function (e) {
+      if (e.lengthComputable) updateProgressUI(e.loaded, e.total);
+    };
 
-    const doc = res.result.document || {};
-    files.unshift({
-      id: res.result.message_id,
-      file_id: doc.file_id || '',
-      name: file.name,
-      folder: folder,
-      size: formatSize(file.size)
-    });
+    xhr.onload = async function () {
+      let res = {};
+      try { res = JSON.parse(xhr.responseText); } catch {}
+      resetUploadUI();
 
-    const saved = await saveIndex();
-    input.value = '';
-    renderUI();
-    if (saved) setStatus('Berhasil diunggah & disematkan!');
+      if (!res.ok) {
+        return setStatus('Gagal unggah: ' + (res.description || 'Terjadi kesalahan server'), true);
+      }
+
+      const doc = res.result.document || {};
+      files.unshift({
+        id: res.result.message_id,
+        file_id: doc.file_id || '',
+        name: file.name,
+        folder: folder,
+        size: formatSize(file.size)
+      });
+
+      setStatus('Menyematkan catatan indeks...');
+      const saved = await saveIndex();
+      input.value = '';
+      renderUI();
+      if (saved) setStatus('Berhasil diunggah & disematkan!');
+    };
+
+    xhr.onerror = function () {
+      resetUploadUI();
+      setStatus('Koneksi terputus saat mengunggah.', true);
+    };
+
+    xhr.send(form);
   }
 
   async function sendToMe(idx) {
