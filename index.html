@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>TeleDrive Mini</title>
+  <style>
+    :root { --bg: #f4f6f9; --card: #ffffff; --primary: #0088cc; --text: #1c1e21; --muted: #65676b; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
+    .container { max-width: 540px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .header h1 { font-size: 20px; margin: 0; color: var(--primary); }
+    .card { background: var(--card); border-radius: 14px; padding: 16px; margin-bottom: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--muted); }
+    input, select { width: 100%; padding: 11px; border: 1px solid #dcdfe6; border-radius: 10px; font-size: 15px; margin-bottom: 12px; }
+    button { width: 100%; padding: 12px; border: none; border-radius: 10px; background: var(--primary); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.6; }
+    .btn-sm { width: auto; padding: 7px 12px; font-size: 13px; border-radius: 8px; }
+    .btn-outline { background: #e7f3ff; color: var(--primary); }
+    .btn-danger { background: #ffecec; color: #d93025; }
+    .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 12px; }
+    .tab { padding: 7px 14px; border-radius: 20px; background: #e4e6eb; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+    .tab.active { background: var(--primary); color: #fff; }
+    .file-item { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid #f0f2f5; gap: 10px; }
+    .file-item:last-child { border-bottom: none; }
+    .file-info { overflow: hidden; }
+    .file-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file-meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .status { font-size: 13px; text-align: center; color: var(--primary); margin-top: 8px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>TeleDrive Mini</h1>
+    <button id="btnSettings" class="btn-sm btn-outline" onclick="toggleSetup()">Pengaturan</button>
+  </div>
+
+  <!-- Pengaturan Awal -->
+  <div id="setupBox" class="card">
+    <label>Bot Token (dari @BotFather)</label>
+    <input id="botToken" type="password" placeholder="7123456789:AAH..." />
+    <label>Channel ID (berawalan -100)</label>
+    <input id="channelId" type="text" placeholder="-1002198765432" />
+    <label>User ID Telegram Kamu (tujuan kirim file)</label>
+    <input id="userId" type="text" placeholder="987654321" />
+    <button onclick="saveConfig()">Simpan & Hubungkan</button>
+  </div>
+
+  <!-- Area Utama Drive -->
+  <div id="mainApp" class="hidden">
+    <div class="card">
+      <label>Pilih Folder Tujuan</label>
+      <select id="folderSelect">
+        <option value="Dokumen">Dokumen</option>
+        <option value="Foto & Video">Foto & Video</option>
+        <option value="Arsip">Arsip</option>
+        <option value="Lainnya">Lainnya</option>
+      </select>
+      <label>Pilih File dari iPhone (Maks 50 MB via Web)</label>
+      <input id="fileInput" type="file" />
+      <button id="btnUpload" onclick="uploadFile()">Unggah ke Private Channel</button>
+      <div id="statusText" class="status"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <strong>Daftar File Tersimpan</strong>
+        <button class="btn-sm btn-outline" onclick="syncDrive()">Sinkronkan</button>
+      </div>
+      <div id="folderTabs" class="tabs"></div>
+      <div id="fileList"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let config = JSON.parse(localStorage.getItem('td_config') || 'null');
+  let files = [];
+  let indexMsgId = null;
+  let currentFolder = 'Semua';
+
+  function init() {
+    if (config && config.token && config.channelId && config.userId) {
+      document.getElementById('botToken').value = config.token;
+      document.getElementById('channelId').value = config.channelId;
+      document.getElementById('userId').value = config.userId;
+      document.getElementById('setupBox').classList.add('hidden');
+      document.getElementById('mainApp').classList.remove('hidden');
+      syncDrive();
+    }
+  }
+
+  function toggleSetup() {
+    document.getElementById('setupBox').classList.toggle('hidden');
+  }
+
+  async function saveConfig() {
+    const token = document.getElementById('botToken').value.trim();
+    const channelId = document.getElementById('channelId').value.trim();
+    const userId = document.getElementById('userId').value.trim();
+    if (!token || !channelId || !userId) return alert('Semua kolom wajib diisi.');
+    config = { token, channelId, userId };
+    localStorage.setItem('td_config', JSON.stringify(config));
+    await api('deleteWebhook');
+    document.getElementById('setupBox').classList.add('hidden');
+    document.getElementById('mainApp').classList.remove('hidden');
+    syncDrive();
+  }
+
+  async function api(method, body = null, isForm = false) {
+    const url = `https://api.telegram.org/bot${config.token}/${method}`;
+    const opts = body ? { method: 'POST', body: isForm ? body : JSON.stringify(body) } : {};
+    if (body && !isForm) opts.headers = { 'Content-Type': 'application/json' };
+    const res = await fetch(url, opts);
+    return res.json();
+  }
+
+  function setStatus(msg) {
+    document.getElementById('statusText').textContent = msg;
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return '0 B';
+    const k = 1024, sizes = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return (bytes / Math.pow(k, i)).toFixed(1) + ' ' + sizes[i];
+  }
+
+  async function syncDrive() {
+    setStatus('Memuat indeks dari channel...');
+    const chat = await api('getChat', { chat_id: config.channelId });
+    if (!chat.ok) return setStatus('Gagal terhubung: ' + chat.description);
+
+    if (chat.result.pinned_message && chat.result.pinned_message.text) {
+      indexMsgId = chat.result.pinned_message.message_id;
+      try {
+        files = JSON.parse(chat.result.pinned_message.text);
+      } catch { files = []; }
+    } else {
+      files = [];
+      indexMsgId = null;
+    }
+
+    // Cek jika ada file baru yang dikirim langsung lewat aplikasi Telegram
+    const updates = await api('getUpdates');
+    let added = false;
+    if (updates.ok && updates.result.length > 0) {
+      let lastUpdateId = 0;
+      for (const u of updates.result) {
+        lastUpdateId = u.update_id;
+        const post = u.channel_post;
+        if (post && String(post.chat.id) === String(config.channelId)) {
+          const doc = post.document || post.video || post.audio || (post.photo ? post.photo[post.photo.length - 1] : null);
+          if (doc && !files.some(f => f.id === post.message_id)) {
+            const name = doc.file_name || (post.caption ? post.caption.split('\n')[0] : `File_${post.message_id}`);
+            const folderMatch = (post.caption || '').match(/#([^\s]+)/);
+            files.unshift({
+              id: post.message_id,
+              name: name,
+              folder: folderMatch ? folderMatch[1] : 'Lainnya',
+              size: formatSize(doc.file_size)
+            });
+            added = true;
+          }
+        }
+      }
+      if (lastUpdateId) await api('getUpdates', { offset: lastUpdateId + 1 });
+    }
+
+    if (added) await saveIndex();
+    renderUI();
+    setStatus('');
+  }
+
+  async function saveIndex() {
+    const payload = JSON.stringify(files);
+    if (indexMsgId) {
+      await api('editMessageText', { chat_id: config.channelId, message_id: indexMsgId, text: payload });
+    } else {
+      const sent = await api('sendMessage', { chat_id: config.channelId, text: payload });
+      if (sent.ok) {
+        indexMsgId = sent.result.message_id;
+        await api('pinChatMessage', { chat_id: config.channelId, message_id: indexMsgId, disable_notification: true });
+      }
+    }
+  }
+
+  async function uploadFile() {
+    const input = document.getElementById('fileInput');
+    const folder = document.getElementById('folderSelect').value;
+    if (!input.files.length) return alert('Pilih file terlebih dahulu.');
+    const file = input.files[0];
+    if (file.size > 50 * 1024 * 1024) return alert('Batas upload lewat web adalah 50 MB. Untuk file besar hingga 2 GB, kirim langsung ke Private Channel lalu tekan Sinkronkan.');
+
+    const btn = document.getElementById('btnUpload');
+    btn.disabled = true;
+    setStatus('Mengunggah ' + file.name + '...');
+
+    const form = new FormData();
+    form.append('chat_id', config.channelId);
+    form.append('caption', `#${folder}`);
+    form.append('document', file);
+
+    const res = await api('sendDocument', form, true);
+    btn.disabled = false;
+
+    if (!res.ok) return setStatus('Gagal unggah: ' + res.description);
+
+    files.unshift({
+      id: res.result.message_id,
+      name: file.name,
+      folder: folder,
+      size: formatSize(file.size)
+    });
+    await saveIndex();
+    input.value = '';
+    renderUI();
+    setStatus('Berhasil diunggah!');
+  }
+
+  async function sendToMe(msgId, fileName) {
+    setStatus('Mengirim ' + fileName + ' ke chat kamu...');
+    const res = await api('copyMessage', {
+      chat_id: config.userId,
+      from_chat_id: config.channelId,
+      message_id: msgId
+    });
+    setStatus(res.ok ? 'Terkirim! Cek chat Bot di Telegram.' : 'Gagal: ' + res.description);
+  }
+
+  async function removeItem(msgId) {
+    if (!confirm('Hapus file ini dari daftar?')) return;
+    files = files.filter(f => f.id !== msgId);
+    await api('deleteMessage', { chat_id: config.channelId, message_id: msgId });
+    await saveIndex();
+    renderUI();
+  }
+
+  function renderUI() {
+    const folders = ['Semua', ...new Set(files.map(f => f.folder))];
+    document.getElementById('folderTabs').innerHTML = folders.map(f =>
+      `<div class="tab ${f === currentFolder ? 'active' : ''}" onclick="currentFolder='${f}';renderUI()">${f}</div>`
+    ).join('');
+
+    const shown = currentFolder === 'Semua' ? files : files.filter(f => f.folder === currentFolder);
+    const listEl = document.getElementById('fileList');
+    if (!shown.length) {
+      listEl.innerHTML = '<div style="color:#65676b;font-size:14px;padding:12px 0;">Belum ada file di folder ini.</div>';
+      return;
+    }
+    listEl.innerHTML = shown.map(f => `
+      <div class="file-item">
+        <div class="file-info">
+          <div class="file-name">${f.name}</div>
+          <div class="file-meta">${f.folder} • ${f.size}</div>
+        </div>
+        <div class="actions">
+          <button class="btn-sm" onclick="sendToMe(${f.id}, '${f.name.replace(/'/g, "\\'")}')">Ambil</button>
+          <button class="btn-sm btn-danger" onclick="removeItem(${f.id})">Hapus</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  init();
+</script>
+</body>
+</html>
