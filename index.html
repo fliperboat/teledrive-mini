@@ -14,12 +14,17 @@
     .badge { font-size: 11px; background: #e7f3ff; color: var(--primary); padding: 2px 7px; border-radius: 99px; font-weight: 700; }
     .card { background: var(--card); border-radius: 14px; padding: 16px; margin-bottom: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
     label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--muted); }
-    input, select { width: 100%; padding: 11px; border: 1px solid #dcdfe6; border-radius: 10px; font-size: 15px; margin-bottom: 12px; }
+    input, select, textarea { width: 100%; padding: 11px; border: 1px solid #dcdfe6; border-radius: 10px; font-size: 15px; margin-bottom: 12px; background: #fff; color: var(--text); }
+    textarea { font-family: monospace; font-size: 12px; resize: vertical; }
     button { width: 100%; padding: 12px; border: none; border-radius: 10px; background: var(--primary); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
     button:disabled { opacity: 0.6; }
     .btn-sm { width: auto; padding: 7px 12px; font-size: 13px; border-radius: 8px; }
     .btn-outline { background: #e7f3ff; color: var(--primary); }
     .btn-danger { background: #ffecec; color: #d93025; }
+    .btn-row { display: flex; gap: 8px; margin-bottom: 10px; }
+    .btn-row button { flex: 1; font-size: 13px; padding: 10px; }
+    .divider { border: 0; border-top: 1px solid #eef0f4; margin: 16px 0; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: -6px; margin-bottom: 12px; line-height: 1.4; }
     .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 12px; }
     .tab { padding: 7px 14px; border-radius: 20px; background: #e4e6eb; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
     .tab.active { background: var(--primary); color: #fff; }
@@ -50,10 +55,11 @@
 <body>
 <div class="container">
   <div class="header">
-    <h1>TeleDrive Mini <span class="badge">v1.2</span></h1>
+    <h1>TeleDrive Mini <span class="badge">v1.3</span></h1>
     <button id="btnSettings" class="btn-sm btn-outline" onclick="toggleSetup()">Pengaturan</button>
   </div>
 
+  <!-- Kotak Pengaturan & Cadangan Indeks -->
   <div id="setupBox" class="card">
     <label>Bot Token (dari @BotFather)</label>
     <input id="botToken" type="password" placeholder="7123456789:AAH..." />
@@ -62,17 +68,37 @@
     <label>User ID Telegram Kamu (tujuan kirim file)</label>
     <input id="userId" type="text" placeholder="987654321" />
     <button onclick="saveConfig()">Simpan & Hubungkan</button>
+
+    <div id="backupSection" class="hidden">
+      <hr class="divider" />
+      <label>Cadangan Indeks (Backup & Pulihkan)</label>
+      <div class="hint">Simpan salinan daftar file agar bisa dipulihkan jika Pinned Message di channel terhapus.</div>
+      <div class="btn-row">
+        <button type="button" class="btn-outline" onclick="copyBackup()">Salin Cadangan</button>
+        <button type="button" class="btn-outline" onclick="downloadBackup()">Unduh .JSON</button>
+      </div>
+      <button type="button" class="btn-outline" style="font-size:13px;padding:10px;" onclick="toggleRestoreBox()">Pulihkan dari Cadangan...</button>
+
+      <div id="restoreBox" class="hidden" style="margin-top:12px;">
+        <label>Tempel Teks Cadangan JSON di Sini</label>
+        <textarea id="restoreInput" rows="4" placeholder='[{"id":123,"name":"dokumen.pdf",...}]'></textarea>
+        <button type="button" onclick="restoreBackup()">Pulihkan & Sematkan ke Channel</button>
+      </div>
+      <div id="backupStatus" class="status"></div>
+    </div>
   </div>
 
+  <!-- Area Utama Drive -->
   <div id="mainApp" class="hidden">
     <div class="card">
       <label>Pilih Folder Tujuan</label>
-      <select id="folderSelect">
-        <option value="Dokumen">Dokumen</option>
-        <option value="Foto & Video">Foto & Video</option>
-        <option value="Arsip">Arsip</option>
-        <option value="Lainnya">Lainnya</option>
-      </select>
+      <select id="folderSelect" onchange="handleFolderChange()"></select>
+
+      <div id="customFolderWrap" class="hidden">
+        <input id="customFolderInput" type="text" placeholder="Ketik nama folder baru (contoh: Tugas_Kuliah)" />
+        <div class="hint">Spasi otomatis diubah menjadi garis bawah (_) agar terbaca oleh hashtag Telegram.</div>
+      </div>
+
       <label>Pilih File dari iPhone (Maks 50 MB via Web)</label>
       <input id="fileInput" type="file" />
       <button id="btnUpload" onclick="uploadFile()">Unggah ke Private Channel</button>
@@ -97,9 +123,10 @@
 
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <strong>Daftar File Tersimpan</strong>
+        <strong id="listHeader">Daftar File Tersimpan</strong>
         <button class="btn-sm btn-outline" onclick="syncDrive()">Sinkronkan</button>
       </div>
+      <input id="searchInput" type="search" placeholder="Cari nama file..." oninput="renderUI()" style="margin-bottom:10px;" />
       <div id="folderTabs" class="tabs"></div>
       <div id="fileList"></div>
     </div>
@@ -107,6 +134,7 @@
 </div>
 
 <script>
+  const DEFAULT_FOLDERS = ['Dokumen', 'Foto & Video', 'Arsip', 'Lainnya'];
   let config = JSON.parse(localStorage.getItem('td_config') || 'null');
   let files = [];
   let indexMsgId = null;
@@ -114,11 +142,13 @@
   let activeXhr = null;
 
   function init() {
+    updateFolderDropdown();
     if (config && config.token && config.channelId && config.userId) {
       document.getElementById('botToken').value = config.token;
       document.getElementById('channelId').value = config.channelId;
       document.getElementById('userId').value = config.userId;
       document.getElementById('setupBox').classList.add('hidden');
+      document.getElementById('backupSection').classList.remove('hidden');
       document.getElementById('mainApp').classList.remove('hidden');
       syncDrive();
     }
@@ -126,6 +156,11 @@
 
   function toggleSetup() {
     document.getElementById('setupBox').classList.toggle('hidden');
+    document.getElementById('backupStatus').textContent = '';
+  }
+
+  function toggleRestoreBox() {
+    document.getElementById('restoreBox').classList.toggle('hidden');
   }
 
   async function saveConfig() {
@@ -136,8 +171,33 @@
     config = { token, channelId, userId };
     localStorage.setItem('td_config', JSON.stringify(config));
     document.getElementById('setupBox').classList.add('hidden');
+    document.getElementById('backupSection').classList.remove('hidden');
     document.getElementById('mainApp').classList.remove('hidden');
     syncDrive();
+  }
+
+  function updateFolderDropdown(selectedValue = null) {
+    const select = document.getElementById('folderSelect');
+    const prev = selectedValue || select.value || 'Dokumen';
+    const existingFolders = files.map(f => f.folder).filter(Boolean);
+    const merged = [...new Set([...DEFAULT_FOLDERS, ...existingFolders])];
+
+    select.innerHTML = merged.map(f => `<option value="${escapeAttr(f)}">${escapeHtml(f)}</option>`).join('')
+      + `<option value="__custom__">+ Buat Folder Baru...</option>`;
+
+    if (merged.includes(prev)) {
+      select.value = prev;
+    }
+    handleFolderChange();
+  }
+
+  function handleFolderChange() {
+    const isCustom = document.getElementById('folderSelect').value === '__custom__';
+    document.getElementById('customFolderWrap').classList.toggle('hidden', !isCustom);
+  }
+
+  function sanitizeFolderName(raw) {
+    return raw.trim().replace(/^#+/, '').replace(/\s+/g, '_');
   }
 
   async function api(method, body = null) {
@@ -157,11 +217,25 @@
     el.className = isError ? 'status error' : 'status';
   }
 
+  function setBackupStatus(msg, isError = false) {
+    const el = document.getElementById('backupStatus');
+    el.textContent = msg;
+    el.className = isError ? 'status error' : 'status';
+  }
+
   function formatSize(bytes) {
     if (!bytes) return '0 B';
     const k = 1024, sizes = ['B', 'KB', 'MB', 'GB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return (bytes / Math.pow(k, i)).toFixed(1) + ' ' + sizes[i];
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function escapeAttr(str) {
+    return escapeHtml(str).replace(/"/g, '&quot;');
   }
 
   async function syncDrive() {
@@ -216,6 +290,7 @@
       if (!saved) return;
     }
 
+    updateFolderDropdown();
     renderUI();
     setStatus(added ? 'File baru berhasil dicatat & disematkan!' : '');
   }
@@ -281,7 +356,14 @@
 
   function uploadFile() {
     const input = document.getElementById('fileInput');
-    const folder = document.getElementById('folderSelect').value;
+    const selectVal = document.getElementById('folderSelect').value;
+    let folder = selectVal;
+
+    if (selectVal === '__custom__') {
+      folder = sanitizeFolderName(document.getElementById('customFolderInput').value);
+      if (!folder) return alert('Ketik nama folder baru terlebih dahulu.');
+    }
+
     if (!input.files.length) return alert('Pilih file terlebih dahulu.');
     const file = input.files[0];
     if (file.size > 50 * 1024 * 1024) {
@@ -322,7 +404,6 @@
         return setStatus('Gagal unggah: ' + (res.description || 'Terjadi kesalahan server'), true);
       }
 
-      // Tampilkan bar hijau 100% selesai
       fill.style.width = '100%';
       fill.classList.add('done');
       document.getElementById('progressPercent').textContent = '100%';
@@ -341,6 +422,8 @@
 
       const saved = await saveIndex();
       input.value = '';
+      document.getElementById('customFolderInput').value = '';
+      updateFolderDropdown(folder);
       renderUI();
       if (saved) setStatus('Berhasil diunggah & disematkan!');
 
@@ -375,29 +458,106 @@
     files.splice(idx, 1);
     await api('deleteMessage', { chat_id: config.channelId, message_id: item.id });
     await saveIndex();
+    updateFolderDropdown();
+    renderUI();
+  }
+
+  async function copyBackup() {
+    const text = JSON.stringify(files);
+    try {
+      await navigator.clipboard.writeText(text);
+      setBackupStatus(`Cadangan (${files.length} file) berhasil disalin! Simpan di Notes iPhone.`);
+    } catch {
+      const box = document.getElementById('restoreBox');
+      const area = document.getElementById('restoreInput');
+      box.classList.remove('hidden');
+      area.value = text;
+      area.select();
+      setBackupStatus('Pilih semua teks di kotak bawah lalu salin manual.');
+    }
+  }
+
+  function downloadBackup() {
+    const text = JSON.stringify(files, null, 2);
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `teledrive-backup-${dateStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setBackupStatus('File cadangan .json mulai diunduh.');
+  }
+
+  async function restoreBackup() {
+    const raw = document.getElementById('restoreInput').value.trim();
+    if (!raw) return setBackupStatus('Tempel teks cadangan terlebih dahulu.', true);
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error();
+    } catch {
+      return setBackupStatus('Format teks cadangan tidak valid.', true);
+    }
+
+    setBackupStatus('Memulihkan indeks ke channel...');
+    files = parsed;
+    indexMsgId = null;
+    const saved = await saveIndex();
+    if (saved) {
+      updateFolderDropdown();
+      renderUI();
+      document.getElementById('restoreInput').value = '';
+      document.getElementById('restoreBox').classList.add('hidden');
+      setBackupStatus(`Berhasil memulihkan ${files.length} file & menyematkan ulang!`);
+    } else {
+      setBackupStatus('Gagal menyematkan indeks pemulihan ke channel.', true);
+    }
+  }
+
+  function selectFolderByIndex(tabIdx, folderList) {
+    currentFolder = folderList[tabIdx] || 'Semua';
     renderUI();
   }
 
   function renderUI() {
     const folders = ['Semua', ...new Set(files.map(f => f.folder))];
-    document.getElementById('folderTabs').innerHTML = folders.map(f =>
-      `<div class="tab ${f === currentFolder ? 'active' : ''}" onclick="currentFolder='${f}';renderUI()">${f}</div>`
-    ).join('');
+    if (!folders.includes(currentFolder)) currentFolder = 'Semua';
 
-    const shown = currentFolder === 'Semua' ? files : files.filter(f => f.folder === currentFolder);
+    const tabsEl = document.getElementById('folderTabs');
+    tabsEl.innerHTML = folders.map((f, idx) =>
+      `<div class="tab ${f === currentFolder ? 'active' : ''}" data-idx="${idx}">${escapeHtml(f)}</div>`
+    ).join('');
+    tabsEl.querySelectorAll('.tab').forEach(el => {
+      el.onclick = () => selectFolderByIndex(Number(el.dataset.idx), folders);
+    });
+
+    const query = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+    const shown = files.filter(f => {
+      const matchFolder = currentFolder === 'Semua' || f.folder === currentFolder;
+      const matchSearch = !query || f.name.toLowerCase().includes(query);
+      return matchFolder && matchSearch;
+    });
+
+    document.getElementById('listHeader').textContent = `Daftar File (${shown.length})`;
     const listEl = document.getElementById('fileList');
     if (!shown.length) {
-      listEl.innerHTML = '<div style="color:#65676b;font-size:14px;padding:12px 0;">Belum ada file di folder ini.</div>';
+      listEl.innerHTML = `<div style="color:#65676b;font-size:14px;padding:12px 0;">${
+        query ? 'Tidak ada file yang cocok dengan pencarian.' : 'Belum ada file di folder ini.'
+      }</div>`;
       return;
     }
+
     listEl.innerHTML = shown.map(f => {
       const idx = files.indexOf(f);
-      const safeName = f.name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       return `
         <div class="file-item">
           <div class="file-info">
-            <div class="file-name">${safeName}</div>
-            <div class="file-meta">${f.folder} • ${f.size}</div>
+            <div class="file-name">${escapeHtml(f.name)}</div>
+            <div class="file-meta">${escapeHtml(f.folder)} • ${escapeHtml(f.size)}</div>
           </div>
           <div class="actions">
             <button class="btn-sm" onclick="sendToMe(${idx})">Ambil</button>
