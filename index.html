@@ -25,6 +25,31 @@
     .btn-row button { flex: 1; font-size: 13px; padding: 10px; }
     .divider { border: 0; border-top: 1px solid #eef0f4; margin: 16px 0; }
     .hint { font-size: 12px; color: var(--muted); margin-top: -6px; margin-bottom: 12px; line-height: 1.4; }
+
+    /* Widget Penyimpanan Gaya Windows Explorer */
+    .win-drive-card { display: flex; align-items: center; gap: 14px; padding: 14px 16px; }
+    .win-drive-icon { width: 44px; height: 44px; flex-shrink: 0; }
+    .win-drive-body { flex: 1; min-width: 0; }
+    .win-drive-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 5px; }
+    .win-drive-title { font-size: 14px; font-weight: 600; color: #1f1f1f; white-space: nowrap; }
+    .win-drive-ratio { font-size: 12px; font-weight: 600; color: #0067c0; white-space: nowrap; }
+    .win-bar-bg {
+      width: 100%;
+      height: 14px;
+      background: #e6e6e6;
+      border: 1px solid #bcbcbc;
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .win-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: #26a0da;
+      transition: width 0.3s ease, background 0.3s ease;
+    }
+    .win-bar-fill.full { background: #da2626; }
+    .win-drive-sub { font-size: 12px; color: #5a5a5a; margin-top: 5px; }
+
     .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 12px; }
     .tab { padding: 7px 14px; border-radius: 20px; background: #e4e6eb; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
     .tab.active { background: var(--primary); color: #fff; }
@@ -55,11 +80,11 @@
 <body>
 <div class="container">
   <div class="header">
-    <h1>TeleDrive Mini <span class="badge">v1.3</span></h1>
+    <h1>TeleDrive Mini <span class="badge">v1.4</span></h1>
     <button id="btnSettings" class="btn-sm btn-outline" onclick="toggleSetup()">Pengaturan</button>
   </div>
 
-  <!-- Kotak Pengaturan & Cadangan Indeks -->
+  <!-- Kotak Pengaturan, Batas Kapasitas & Cadangan Indeks -->
   <div id="setupBox" class="card">
     <label>Bot Token (dari @BotFather)</label>
     <input id="botToken" type="password" placeholder="7123456789:AAH..." />
@@ -67,6 +92,9 @@
     <input id="channelId" type="text" placeholder="-1002198765432" />
     <label>User ID Telegram Kamu (tujuan kirim file)</label>
     <input id="userId" type="text" placeholder="987654321" />
+    <label>Batas Kapasitas Penyimpanan (GB)</label>
+    <input id="storageLimitGb" type="number" min="1" step="1" value="1024" placeholder="1024" />
+    <div class="hint">Isi <b>1024</b> untuk batas <b>1 TB</b>, <b>500</b> untuk 500 GB, atau <b>2048</b> untuk 2 TB.</div>
     <button onclick="saveConfig()">Simpan & Hubungkan</button>
 
     <div id="backupSection" class="hidden">
@@ -90,6 +118,26 @@
 
   <!-- Area Utama Drive -->
   <div id="mainApp" class="hidden">
+    <!-- Widget Drive Gaya Windows -->
+    <div class="card win-drive-card">
+      <svg class="win-drive-icon" viewBox="0 0 48 48" fill="none">
+        <path d="M6 27L12 13C12.7 11.4 14.3 10 16 10H32C33.7 10 35.3 11.4 36 13L42 27V35C42 36.7 40.7 38 39 38H9C7.3 38 6 36.7 6 35V27Z" fill="#D9DFE6" stroke="#7A869A" stroke-width="2"/>
+        <rect x="6" y="27" width="36" height="11" rx="2" fill="#B3BDC9" stroke="#7A869A" stroke-width="2"/>
+        <circle cx="35" cy="32.5" r="2.2" fill="#26A0DA"/>
+        <rect x="11" y="31.5" width="12" height="2" rx="1" fill="#6B778C"/>
+      </svg>
+      <div class="win-drive-body">
+        <div class="win-drive-top">
+          <span class="win-drive-title">TeleDrive (T:)</span>
+          <span id="winDriveRatio" class="win-drive-ratio">0 B / 1.00 TB</span>
+        </div>
+        <div class="win-bar-bg">
+          <div id="winBarFill" class="win-bar-fill"></div>
+        </div>
+        <div id="winDriveSub" class="win-drive-sub">1.00 TB tersedia dari 1.00 TB</div>
+      </div>
+    </div>
+
     <div class="card">
       <label>Pilih Folder Tujuan</label>
       <select id="folderSelect" onchange="handleFolderChange()"></select>
@@ -135,6 +183,7 @@
 
 <script>
   const DEFAULT_FOLDERS = ['Dokumen', 'Foto & Video', 'Arsip', 'Lainnya'];
+  const GB_BYTES = 1024 * 1024 * 1024;
   let config = JSON.parse(localStorage.getItem('td_config') || 'null');
   let files = [];
   let indexMsgId = null;
@@ -147,9 +196,11 @@
       document.getElementById('botToken').value = config.token;
       document.getElementById('channelId').value = config.channelId;
       document.getElementById('userId').value = config.userId;
+      document.getElementById('storageLimitGb').value = config.limitGb || 1024;
       document.getElementById('setupBox').classList.add('hidden');
       document.getElementById('backupSection').classList.remove('hidden');
       document.getElementById('mainApp').classList.remove('hidden');
+      updateStorageUI();
       syncDrive();
     }
   }
@@ -167,13 +218,62 @@
     const token = document.getElementById('botToken').value.trim();
     const channelId = document.getElementById('channelId').value.trim();
     const userId = document.getElementById('userId').value.trim();
+    const limitGb = Math.max(1, Number(document.getElementById('storageLimitGb').value) || 1024);
     if (!token || !channelId || !userId) return alert('Semua kolom wajib diisi.');
-    config = { token, channelId, userId };
+    config = { token, channelId, userId, limitGb };
     localStorage.setItem('td_config', JSON.stringify(config));
     document.getElementById('setupBox').classList.add('hidden');
     document.getElementById('backupSection').classList.remove('hidden');
     document.getElementById('mainApp').classList.remove('hidden');
+    updateStorageUI();
     syncDrive();
+  }
+
+  function getLimitBytes() {
+    const gb = (config && config.limitGb) ? Number(config.limitGb) : 1024;
+    return gb * GB_BYTES;
+  }
+
+  function getItemBytes(item) {
+    if (typeof item.bytes === 'number' && item.bytes >= 0) return item.bytes;
+    if (!item.size) return 0;
+    const match = String(item.size).trim().match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+    if (!match) return 0;
+    const val = parseFloat(match[1]);
+    const unit = match[2].toUpperCase();
+    const mult = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 };
+    return Math.round(val * (mult[unit] || 1));
+  }
+
+  function getTotalUsedBytes() {
+    return files.reduce((sum, f) => sum + getItemBytes(f), 0);
+  }
+
+  function formatStorageSize(bytes) {
+    if (!bytes || bytes <= 0) return '0 B';
+    const k = 1024, sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(4, Math.floor(Math.log(bytes) / Math.log(k)));
+    const num = bytes / Math.pow(k, i);
+    const decimals = i >= 4 ? 2 : (i === 0 ? 0 : 1);
+    return num.toFixed(decimals) + ' ' + sizes[i];
+  }
+
+  function updateStorageUI() {
+    const used = getTotalUsedBytes();
+    const limit = getLimitBytes();
+    const free = Math.max(0, limit - used);
+    const percent = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+
+    const usedText = formatStorageSize(used);
+    const limitText = formatStorageSize(limit);
+    const freeText = formatStorageSize(free);
+
+    document.getElementById('winDriveRatio').textContent = `${usedText} / ${limitText}`;
+    document.getElementById('winDriveSub').textContent = `${freeText} tersedia dari ${limitText}`;
+
+    const fill = document.getElementById('winBarFill');
+    fill.style.width = (used > 0 && percent < 1 ? 1 : percent) + '%';
+    fill.classList.toggle('full', percent >= 90);
   }
 
   function updateFolderDropdown(selectedValue = null) {
@@ -276,7 +376,8 @@
               file_id: doc.file_id || '',
               name: name,
               folder: folderMatch ? folderMatch[1] : 'Lainnya',
-              size: formatSize(doc.file_size)
+              size: formatSize(doc.file_size),
+              bytes: doc.file_size || 0
             });
             added = true;
           }
@@ -291,6 +392,7 @@
     }
 
     updateFolderDropdown();
+    updateStorageUI();
     renderUI();
     setStatus(added ? 'File baru berhasil dicatat & disematkan!' : '');
   }
@@ -370,6 +472,12 @@
       return alert('Batas upload lewat web adalah 50 MB. Untuk file besar hingga 2 GB, kirim langsung ke Private Channel lalu tekan Sinkronkan.');
     }
 
+    const used = getTotalUsedBytes();
+    const limit = getLimitBytes();
+    if (used + file.size > limit) {
+      return alert(`Batas penyimpanan tercapai! Sisa ruang tersedia: ${formatStorageSize(Math.max(0, limit - used))}. Hapus file lama atau naikkan batas kapasitas di Pengaturan.`);
+    }
+
     const btn = document.getElementById('btnUpload');
     btn.disabled = true;
     setStatus('');
@@ -417,13 +525,15 @@
         file_id: doc.file_id || '',
         name: file.name,
         folder: folder,
-        size: formatSize(file.size)
+        size: formatSize(file.size),
+        bytes: file.size
       });
 
       const saved = await saveIndex();
       input.value = '';
       document.getElementById('customFolderInput').value = '';
       updateFolderDropdown(folder);
+      updateStorageUI();
       renderUI();
       if (saved) setStatus('Berhasil diunggah & disematkan!');
 
@@ -459,6 +569,7 @@
     await api('deleteMessage', { chat_id: config.channelId, message_id: item.id });
     await saveIndex();
     updateFolderDropdown();
+    updateStorageUI();
     renderUI();
   }
 
@@ -509,6 +620,7 @@
     const saved = await saveIndex();
     if (saved) {
       updateFolderDropdown();
+      updateStorageUI();
       renderUI();
       document.getElementById('restoreInput').value = '';
       document.getElementById('restoreBox').classList.add('hidden');
