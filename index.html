@@ -28,7 +28,8 @@
     .file-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .file-meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
     .actions { display: flex; gap: 6px; flex-shrink: 0; }
-    .status { font-size: 13px; text-align: center; color: var(--primary); margin-top: 8px; }
+    .status { font-size: 13px; text-align: center; color: var(--primary); margin-top: 10px; line-height: 1.4; }
+    .status.error { color: #d93025; font-weight: 600; }
     .hidden { display: none; }
   </style>
 </head>
@@ -39,7 +40,6 @@
     <button id="btnSettings" class="btn-sm btn-outline" onclick="toggleSetup()">Pengaturan</button>
   </div>
 
-  <!-- Pengaturan Awal -->
   <div id="setupBox" class="card">
     <label>Bot Token (dari @BotFather)</label>
     <input id="botToken" type="password" placeholder="7123456789:AAH..." />
@@ -50,7 +50,6 @@
     <button onclick="saveConfig()">Simpan & Hubungkan</button>
   </div>
 
-  <!-- Area Utama Drive -->
   <div id="mainApp" class="hidden">
     <div class="card">
       <label>Pilih Folder Tujuan</label>
@@ -105,7 +104,6 @@
     if (!token || !channelId || !userId) return alert('Semua kolom wajib diisi.');
     config = { token, channelId, userId };
     localStorage.setItem('td_config', JSON.stringify(config));
-    await api('deleteWebhook');
     document.getElementById('setupBox').classList.add('hidden');
     document.getElementById('mainApp').classList.remove('hidden');
     syncDrive();
@@ -119,8 +117,10 @@
     return res.json();
   }
 
-  function setStatus(msg) {
-    document.getElementById('statusText').textContent = msg;
+  function setStatus(msg, isError = false) {
+    const el = document.getElementById('statusText');
+    el.textContent = msg;
+    el.className = isError ? 'status error' : 'status';
   }
 
   function formatSize(bytes) {
@@ -131,22 +131,26 @@
   }
 
   async function syncDrive() {
-    setStatus('Memuat indeks dari channel...');
+    setStatus('Menyinkronkan dengan channel...');
+    await api('deleteWebhook');
+
     const chat = await api('getChat', { chat_id: config.channelId });
-    if (!chat.ok) return setStatus('Gagal terhubung: ' + chat.description);
+    if (!chat.ok) return setStatus('Gagal terhubung: ' + chat.description, true);
 
     if (chat.result.pinned_message && chat.result.pinned_message.text) {
       indexMsgId = chat.result.pinned_message.message_id;
       try {
         files = JSON.parse(chat.result.pinned_message.text);
-      } catch { files = []; }
+      } catch {
+        files = [];
+        indexMsgId = null;
+      }
     } else {
       files = [];
       indexMsgId = null;
     }
 
-    // Cek jika ada file baru yang dikirim langsung lewat aplikasi Telegram
-    const updates = await api('getUpdates');
+    const updates = await api('getUpdates', { allowed_updates: ['channel_post'] });
     let added = false;
     if (updates.ok && updates.result.length > 0) {
       let lastUpdateId = 0;
@@ -154,12 +158,14 @@
         lastUpdateId = u.update_id;
         const post = u.channel_post;
         if (post && String(post.chat.id) === String(config.channelId)) {
-          const doc = post.document || post.video || post.audio || (post.photo ? post.photo[post.photo.length - 1] : null);
+          const doc = post.document || post.video || post.audio || post.animation || post.voice || (post.photo ? post.photo[post.photo.length - 1] : null);
           if (doc && !files.some(f => f.id === post.message_id)) {
-            const name = doc.file_name || (post.caption ? post.caption.split('\n')[0] : `File_${post.message_id}`);
+            const ext = post.photo ? '.jpg' : (post.video ? '.mp4' : (post.voice ? '.ogg' : ''));
+            const name = doc.file_name || (post.caption ? post.caption.split('\n')[0] : `File_${post.message_id}${ext}`);
             const folderMatch = (post.caption || '').match(/#([^\s]+)/);
             files.unshift({
               id: post.message_id,
+              file_id: doc.file_id || '',
               name: name,
               folder: folderMatch ? folderMatch[1] : 'Lainnya',
               size: formatSize(doc.file_size)
@@ -171,22 +177,44 @@
       if (lastUpdateId) await api('getUpdates', { offset: lastUpdateId + 1 });
     }
 
-    if (added) await saveIndex();
+    if (added || (files.length > 0 && !indexMsgId)) {
+      const saved = await saveIndex();
+      if (!saved) return;
+    }
+
     renderUI();
-    setStatus('');
+    setStatus(added ? 'File baru berhasil dicatat & disematkan!' : '');
   }
 
   async function saveIndex() {
     const payload = JSON.stringify(files);
     if (indexMsgId) {
-      await api('editMessageText', { chat_id: config.channelId, message_id: indexMsgId, text: payload });
-    } else {
-      const sent = await api('sendMessage', { chat_id: config.channelId, text: payload });
-      if (sent.ok) {
-        indexMsgId = sent.result.message_id;
-        await api('pinChatMessage', { chat_id: config.channelId, message_id: indexMsgId, disable_notification: true });
-      }
+      const editRes = await api('editMessageText', {
+        chat_id: config.channelId,
+        message_id: indexMsgId,
+        text: payload
+      });
+      if (editRes.ok) return true;
+      indexMsgId = null;
     }
+
+    const sent = await api('sendMessage', { chat_id: config.channelId, text: payload });
+    if (!sent.ok) {
+      setStatus('Gagal mengirim catatan indeks: ' + sent.description, true);
+      return false;
+    }
+
+    indexMsgId = sent.result.message_id;
+    const pinRes = await api('pinChatMessage', {
+      chat_id: config.channelId,
+      message_id: indexMsgId,
+      disable_notification: true
+    });
+    if (!pinRes.ok) {
+      setStatus('Catatan terkirim tapi gagal di-Pin: ' + pinRes.description, true);
+      return false;
+    }
+    return true;
   }
 
   async function uploadFile() {
@@ -208,34 +236,40 @@
     const res = await api('sendDocument', form, true);
     btn.disabled = false;
 
-    if (!res.ok) return setStatus('Gagal unggah: ' + res.description);
+    if (!res.ok) return setStatus('Gagal unggah: ' + res.description, true);
 
+    const doc = res.result.document || {};
     files.unshift({
       id: res.result.message_id,
+      file_id: doc.file_id || '',
       name: file.name,
       folder: folder,
       size: formatSize(file.size)
     });
-    await saveIndex();
+
+    const saved = await saveIndex();
     input.value = '';
     renderUI();
-    setStatus('Berhasil diunggah!');
+    if (saved) setStatus('Berhasil diunggah & disematkan!');
   }
 
-  async function sendToMe(msgId, fileName) {
-    setStatus('Mengirim ' + fileName + ' ke chat kamu...');
+  async function sendToMe(idx) {
+    const item = files[idx];
+    if (!item) return;
+    setStatus('Mengirim ' + item.name + ' ke chat kamu...');
     const res = await api('copyMessage', {
       chat_id: config.userId,
       from_chat_id: config.channelId,
-      message_id: msgId
+      message_id: item.id
     });
-    setStatus(res.ok ? 'Terkirim! Cek chat Bot di Telegram.' : 'Gagal: ' + res.description);
+    setStatus(res.ok ? 'Terkirim! Cek chat Bot di Telegram.' : 'Gagal: ' + res.description, !res.ok);
   }
 
-  async function removeItem(msgId) {
-    if (!confirm('Hapus file ini dari daftar?')) return;
-    files = files.filter(f => f.id !== msgId);
-    await api('deleteMessage', { chat_id: config.channelId, message_id: msgId });
+  async function removeItem(idx) {
+    const item = files[idx];
+    if (!item || !confirm('Hapus ' + item.name + ' dari daftar?')) return;
+    files.splice(idx, 1);
+    await api('deleteMessage', { chat_id: config.channelId, message_id: item.id });
     await saveIndex();
     renderUI();
   }
@@ -252,18 +286,22 @@
       listEl.innerHTML = '<div style="color:#65676b;font-size:14px;padding:12px 0;">Belum ada file di folder ini.</div>';
       return;
     }
-    listEl.innerHTML = shown.map(f => `
-      <div class="file-item">
-        <div class="file-info">
-          <div class="file-name">${f.name}</div>
-          <div class="file-meta">${f.folder} • ${f.size}</div>
+    listEl.innerHTML = shown.map(f => {
+      const idx = files.indexOf(f);
+      const safeName = f.name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return `
+        <div class="file-item">
+          <div class="file-info">
+            <div class="file-name">${safeName}</div>
+            <div class="file-meta">${f.folder} • ${f.size}</div>
+          </div>
+          <div class="actions">
+            <button class="btn-sm" onclick="sendToMe(${idx})">Ambil</button>
+            <button class="btn-sm btn-danger" onclick="removeItem(${idx})">Hapus</button>
+          </div>
         </div>
-        <div class="actions">
-          <button class="btn-sm" onclick="sendToMe(${f.id}, '${f.name.replace(/'/g, "\\'")}')">Ambil</button>
-          <button class="btn-sm btn-danger" onclick="removeItem(${f.id})">Hapus</button>
-        </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
   }
 
   init();
